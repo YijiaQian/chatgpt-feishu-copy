@@ -167,7 +167,7 @@
       node.replaceWith(fragment);
     }
   }
-  function cloneAnswer(source,{snapshots=new Map(),userMessage=false}={}) {
+  function cloneAnswer(source,{snapshots=new Map(),userMessage=false,warnings=[]}={}) {
     const snapshotImage=shot=>{
       const img=document.createElement('img');img.src=shot.dataUrl;img.alt=shot.alt||'交互曲线图';
       img.setAttribute('data-cfb-width',String(shot.width));img.setAttribute('data-cfb-height',String(shot.height));
@@ -176,8 +176,25 @@
     if(snapshots.has(source))return snapshotImage(snapshots.get(source));
     const clone=source.cloneNode(true);
     const srcNodes=[source,...source.querySelectorAll('*')], dstNodes=[clone,...clone.querySelectorAll('*')];
+    const fallback=[...(globalThis.CFBCharts?.diagramRoots(source)||[]),...(globalThis.CFBCharts?.fallbackRoots(source,{ignore:new Set(snapshots.keys())})||[])]
+      .filter(node=>![...snapshots.keys()].some(parent=>parent===node||parent.contains(node)));
+    if(fallback.length)warnings.push('有视觉组件未能完整保留布局，已保留可读文字及当前控件值；请对照原网页检查。');
     srcNodes.forEach((node,i)=>{
       const copy=dstNodes[i];
+      const visual=fallback.some(parent=>parent===node||parent.contains(node));
+      if(visual&&node.matches('h1,h2,h3,h4,h5,h6'))copy.setAttribute('data-cfb-display-heading','true');
+      if(visual&&!node.closest('svg,'+formulaSelector))for(const kind of ['::before','::after']){
+        const text=globalThis.CFBCharts?.pseudoText(getComputedStyle(node,kind).content);
+        if(text){const span=document.createElement('span');span.textContent=text;kind==='::before'?copy.prepend(span):copy.append(span);}
+      }
+      if(visual&&node.matches('[role="slider"],input[type="range"],select,[role="radio"],input[type="radio"],input[type="checkbox"]')){
+        const state=document.createElement('span'),label=node.getAttribute('aria-label')||node.labels?.[0]?.textContent?.trim()||'';
+        const radio=node.matches('[role="radio"],input[type="radio"],input[type="checkbox"]');
+        const selected=node.getAttribute('aria-checked')==='true'||node.checked;
+        const value=radio?(selected?'已选':'未选'):(node.getAttribute('aria-valuetext')||node.getAttribute('aria-valuenow')||node.selectedOptions?.[0]?.textContent||node.value||'当前值不可读取');
+        state.textContent='〔'+(label?label+'：':'')+(radio?(node.textContent.trim()||node.value||'选项')+'，':'')+value+'〕';
+        copy.replaceWith(state);return;
+      }
       if(userMessage)preserveLineBreaks(node,copy);
       if(node.matches('table')){
         const row=[...node.rows].find(row=>row.closest('table')===node);
@@ -215,6 +232,13 @@
       }
       if(getComputedStyle(node).display==='none'&&!node.closest(formulaSelector))copy.setAttribute('data-cfb-remove','true');
     });
+    // Display values inside visual components must not become document outline
+    // headings when image conversion fails or an unfamiliar component is found.
+    for(const heading of [clone,...clone.querySelectorAll('[data-cfb-display-heading]')].filter(n=>n.hasAttribute('data-cfb-display-heading'))){
+      const p=document.createElement('p'),strong=document.createElement('strong');strong.append(...heading.childNodes);p.append(strong);
+      if(heading===clone){clone.replaceChildren(p);clone.removeAttribute('data-cfb-display-heading');}
+      else heading.replaceWith(p);
+    }
     // Modern ChatGPT renders a block as a div + code, without a pre. Rebuild
     // semantic blocks before removing the toolbar that contains the language.
     normalizeCodeBlocks(clone);
@@ -295,7 +319,7 @@
     normalizeCodeBlocks(root);
     normalizeFormatting(root);normalizeTables(root);normalizeNumberedParagraphs(root);
     const warnings=[],stats={formulas:0,images:0,icons:0,tableFormulas:0};
-    if(/(?:^|\n)\s*Chart\s*(?:\n|$)/.test(root.innerText||root.textContent)&&!root.querySelector('svg,canvas,img'))warnings.push('文本里只有 Chart 占位符，没有图表数据。Markdown 无法还原原图；请从原始网页复制，或插入图表图片。');
+    if([...root.querySelectorAll('p,div,figure')].some(node=>node.textContent.trim()==='Chart'&&!node.querySelector('svg,canvas,img')))warnings.push('文本里只有 Chart 占位符，没有图表数据。Markdown 无法还原原图；请从原始网页复制，或插入图表图片。');
     // Text-only equations also occur in raw HTML tables and unrendered answers.
     const walker=document.createTreeWalker(root,NodeFilter.SHOW_TEXT),texts=[];
     while(walker.nextNode())if(!walker.currentNode.parentElement.closest('pre,code,'+formulaSelector))texts.push(walker.currentNode);

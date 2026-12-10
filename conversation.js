@@ -6,7 +6,7 @@
   const assistantAuthor='[data-message-author-role="assistant"]';
   const assistantOwner=assistantAuthor+',[data-turn="assistant"]';
   const assistantSelector=assistantOwner+','+assistantBody;
-  const legacyAssistantBody='.markdown,[data-message-content]';
+  const legacyAssistantBody='.markdown,.prose,[data-message-content],[class*="MarkdownRoot-"],[class*="DilResponseRoot-"]';
   const selectors=userSelector+','+assistantSelector+',[data-chatgpt-selection-message-id]';
   const turnSelector='[data-turn-key],[data-content-search-turn-key],[data-testid^="conversation-turn-"]';
   const mainSelector='main,[role="main"]';
@@ -22,7 +22,8 @@
     return style.display!=='none'&&style.visibility==='visible'&&(style.display==='contents'||!node.checkVisibility||node.checkVisibility());
   }
   const hasContent=node=>Boolean(node.textContent.trim()||node.querySelector('img,canvas,svg'));
-  const isAssistantBody=node=>visible(node)&&hasContent(node)&&!node.closest('button,[role="button"],summary,[role="status"],[data-markdown-copy="exclude"]');
+  const replyExcluded='summary,[role="status"],[data-markdown-copy="exclude"],.sr-only,[data-cfb-ui]';
+  const isAssistantBody=node=>visible(node)&&hasContent(node)&&!node.closest('button,[role="button"],'+replyExcluded+','+userSelector);
   function assistantParts(node,turn){
     if(node.matches(assistantBody))return isAssistantBody(node)?[node]:[];
     const bodies=[...node.querySelectorAll(assistantBody)].filter(isAssistantBody);
@@ -37,16 +38,19 @@
       const legacy=node.matches(legacyAssistantBody)?[node]:[...node.querySelectorAll(legacyAssistantBody)];
       bodies.push(...legacy.filter(body=>body.closest(assistantOwner)===node&&isAssistantBody(body)));
     }
-    const media=[...node.querySelectorAll('img,canvas'),...(globalThis.CFBCharts?.chartRoots(node)||[])]
+    const media=[...node.querySelectorAll('img,canvas'),...(globalThis.CFBCharts?.chartRoots(node)||[]),...(globalThis.CFBCharts?.diagramRoots(node)||[]),...(globalThis.CFBCharts?.fallbackRoots(node)||[])]
       .filter(part=>visible(part)&&!bodies.some(body=>part.contains(body))&&
-        !part.closest('[data-d-component="favicon"],[data-markdown-copy="exclude"],.sr-only,[role="status"],summary'));
+        !part.closest('[data-d-component="favicon"],'+replyExcluded+','+userSelector));
     const parts=[...new Set([...bodies,...media])];
     return parts.filter(part=>!parts.some(parent=>parent!==part&&parent.contains(part)))
       .sort((a,b)=>a.compareDocumentPosition(b)&Node.DOCUMENT_POSITION_FOLLOWING?-1:1);
   }
-  function messages(root,belongs){
+  function messageEntries(root,belongs){
     const candidates=new Map();
-    for(const node of root.querySelectorAll(selectors)){
+    for(let node of [...(root.matches?.(selectors)?[root]:[]),...root.querySelectorAll(selectors)]){
+      // A reply can have several formal text fragments with cards between them.
+      // Without an explicit owner, the turn is their shared collection boundary.
+      if(node.matches(assistantBody)&&isAssistantBody(node)&&!node.closest(assistantOwner+',[data-chatgpt-selection-message-id]'))node=node.closest(turnSelector)||node;
       if(!visible(node))continue;
       const role=roleOf(node);
       const keyed=node.closest('[data-turn-key]');
@@ -59,7 +63,7 @@
       if(parts.length)candidates.set(node,{node,role,parts,turn});
     }
     const distinct=[...candidates.values()].filter(({node,role,parts})=>{
-      for(let parent=node.parentElement;parent&&parent!==root;parent=parent.parentElement){
+      for(let parent=node.parentElement;parent&&root.contains(parent);parent=parent.parentElement){
         const ancestor=candidates.get(parent);
         if(ancestor?.role===role&&(role==='user'||parts.every(part=>ancestor.parts.some(outer=>outer.contains(part)))))return false;
       }
@@ -68,24 +72,47 @@
     // A retained child reply owns its parts, even if a parent also found its media.
     for(const {node,role,parts} of distinct){
       if(role!=='assistant')continue;
-      for(let parent=node.parentElement;parent&&parent!==root;parent=parent.parentElement){
+      for(let parent=node.parentElement;parent&&root.contains(parent);parent=parent.parentElement){
         const ancestor=candidates.get(parent);
         if(ancestor?.role===role)ancestor.parts=ancestor.parts.filter(part=>!parts.some(child=>child.contains(part)));
       }
     }
-    const messages=distinct.filter(message=>message.parts.length).sort((a,b)=>{
+    return distinct.filter(message=>message.parts.length).sort((a,b)=>{
       const first=a.parts[0],second=b.parts[0];
       if(first===second)return 0;
       return first.compareDocumentPosition(second)&Node.DOCUMENT_POSITION_FOLLOWING?-1:1;
     });
-    return messages.map(({node,role,parts,turn})=>{
+  }
+  function messages(root,belongs){
+    const entries=messageEntries(root,belongs);
+    return entries.map(({node,role,parts,turn})=>{
       const owner=node.closest('[data-message-id],[data-chatgpt-selection-message-id]');
       const stable=owner?.getAttribute('data-message-id')||owner?.getAttribute('data-chatgpt-selection-message-id')||node.getAttribute('data-message-id');
       const turnKey=turn?.getAttribute('data-turn-key')||turn?.getAttribute('data-content-search-turn-key')||turn?.getAttribute('data-testid');
-      const siblings=turn?messages.filter(item=>item.role===role&&turn.contains(item.node)).map(item=>item.node):[];
+      const siblings=turn?entries.filter(item=>item.role===role&&turn.contains(item.node)).map(item=>item.node):[];
       if(!stable&&!turnKey)throw new Error('无法识别消息的稳定编号，请刷新 ChatGPT 页面后重试。');
       return {key:role+':'+(stable||turnKey+':'+Math.max(0,siblings.indexOf(node))),role,node,parts};
     });
+  }
+  function answerFor(button){
+    const turn=button.closest(turnSelector+',article');
+    if(!turn)return null;
+    const entries=messageEntries(turn).filter(item=>item.role==='assistant');
+    const containing=entries.filter(item=>item.node.contains(button));
+    if(containing.length)return containing.find(item=>!containing.some(child=>child!==item&&item.node.contains(child.node)));
+    const preceding=entries.filter(item=>item.node.compareDocumentPosition(button)&Node.DOCUMENT_POSITION_FOLLOWING);
+    if(preceding.length)return preceding[preceding.length-1];
+    // Legacy replies can lack both modern message and owner markers.
+    if(!turn.querySelector(userSelector)){
+      const parts=[...turn.querySelectorAll(legacyAssistantBody)].filter(isAssistantBody);
+      if(parts.length)return {node:turn,role:'assistant',parts:parts.filter(part=>!parts.some(parent=>parent!==part&&parent.contains(part)))};
+    }
+    return null;
+  }
+  function attachmentNames(node){
+    return [...new Set([...node.querySelectorAll('button,[role="button"],a[download]')]
+      .filter(e=>visible(e)&&!e.closest(replyExcluded)&&/\.(?:pdf|docx?|xlsx?|pptx?|zip|csv|json|txt)\b/i.test(e.textContent)&&!e.querySelector('img'))
+      .map(e=>e.textContent.trim()))];
   }
   function scrollContainer(page,turns){
     const containers=[];
@@ -150,7 +177,9 @@
     for(const canvas of [...(node.matches('canvas')?[node]:[]),...node.querySelectorAll('canvas')]){
       try{const sample=document.createElement('canvas');sample.width=sample.height=8;const ctx=sample.getContext('2d');ctx.drawImage(canvas,0,0,8,8);graphics+='|'+String.fromCharCode(...ctx.getImageData(0,0,8,8).data);}catch{graphics+='|unreadable-canvas';}
     }
-    const value=node.textContent+'|'+[...(node.matches('img')?[node]:[]),...node.querySelectorAll('img')].map(img=>img.currentSrc||img.getAttribute('src')).join('|')+'|'+node.querySelectorAll('[data-d-component="box"],[data-d-component="grid"]').length+'|'+graphics;
+    const states=[node,...node.querySelectorAll('[style],[role="slider"],[role="radio"],input,select')].map(e=>[e.style.width,e.style.height,e.style.backgroundColor,e.style.backgroundImage,e.getAttribute('aria-valuenow'),e.getAttribute('aria-valuetext'),e.getAttribute('aria-checked'),e.value,e.checked])
+      .filter(values=>values.some(value=>value!==undefined&&value!==null&&value!==''&&value!==false)).map(values=>values.join(':')).join('|');
+    const value=node.textContent+'|'+[...(node.matches('img')?[node]:[]),...node.querySelectorAll('img')].map(img=>img.currentSrc||img.getAttribute('src')).join('|')+'|'+node.querySelectorAll('[data-d-component="box"],[data-d-component="grid"],[data-d-component="card"]').length+'|'+states+'|'+graphics;
     let hash=2166136261;for(let i=0;i<value.length;i++)hash=Math.imul(hash^value.charCodeAt(i),16777619);
     return (hash>>>0)+':'+value.length;
   }
@@ -267,5 +296,5 @@
     }
     check();return capture;
   }
-  globalThis.CFBConversation=Object.freeze({messages,resolveContext,fingerprint,mergeOrder,collect});
+  globalThis.CFBConversation=Object.freeze({messages,answerFor,attachmentNames,resolveContext,fingerprint,mergeOrder,collect});
 })();

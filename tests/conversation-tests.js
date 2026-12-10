@@ -259,6 +259,10 @@
     const root=document.createElement('div');root.innerHTML='<canvas width="20" height="20"></canvas><svg><path d="M0 0L10 10"/></svg>';document.body.append(root);
     try{const canvas=root.querySelector('canvas'),ctx=canvas.getContext('2d'),before=CFBConversation.fingerprint(root);ctx.fillStyle='red';ctx.fillRect(0,0,20,20);const after=CFBConversation.fingerprint(root);assert(before!==after,'Canvas repaint not detected');root.querySelector('path').setAttribute('d','M0 10L10 0');assert(CFBConversation.fingerprint(root)!==after,'SVG geometry update not detected');}finally{root.remove();}
   });
+  await test('比例宽度和控件值变更触发重新采集，普通显隐动画不触发',()=>{
+    const root=document.createElement('div');root.innerHTML='<div data-d-component="card"><span style="display:block;width:0%;height:8px;background:red"></span><span role="slider" aria-valuenow="0"></span><button role="radio" aria-checked="false">选项</button></div>';document.body.append(root);
+    try{let before=CFBConversation.fingerprint(root);root.style.opacity='0.9';root.firstElementChild.style.opacity='0.5';assert(CFBConversation.fingerprint(root)===before,'Reveal animation changed fingerprint');root.querySelector('span[style]').style.width='30%';let after=CFBConversation.fingerprint(root);assert(after!==before,'Bar width change missed');before=after;root.querySelector('[role="slider"]').setAttribute('aria-valuenow','51');after=CFBConversation.fingerprint(root);assert(after!==before,'Slider state change missed');root.querySelector('[role="radio"]').setAttribute('aria-checked','true');assert(CFBConversation.fingerprint(root)!==after,'Radio state change missed');}finally{root.remove();}
+  });
   let assets,output,directCopy;
   await test('离线 HTML 打包字体与脚本，转义标题并保存原生公式',async()=>{
     const text=path=>fetch('../'+path).then(r=>r.text());

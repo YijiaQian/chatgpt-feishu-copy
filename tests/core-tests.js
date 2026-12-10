@@ -156,6 +156,74 @@
     const root=document.createElement('div');root.innerHTML='<h2>费用说明</h2><div data-d-component="box" data-d-has-border style="width:500px;border:1px solid #ccc"><p>费用摘要</p><div data-d-component="grid" style="display:grid;grid-template-columns:1fr 1fr"><div data-d-component="grid-item"><div data-d-component="box">40 条</div></div><div data-d-component="grid-item"><div data-d-component="box">3 次</div></div></div><p>合计 120 次</p><h1>¥11.12/月</h1></div><p>正文结尾</p>';document.body.append(root);
     try{const found=CFBCharts.diagramRoots(root);assert(found.length===1&&found[0]===root.children[1],'Summary card split into grid and headings');assert(CFBCharts.diagramHTML(found[0]).includes('¥11.12/月'),'Summary amount lost');}finally{root.remove();}
   });
+  await check('新版无边框指标网格整组截图，数值不作为正文标题',async()=>{
+    const root=document.createElement('div');root.innerHTML='<h2>正文标题</h2><div data-d-component="grid" style="display:grid;grid-template-columns:1fr 1fr;width:600px;gap:12px"><div data-d-component="grid-item"><span data-d-component="caption">Full Vocabulary Logits</span><h1 data-d-component="title">3.07 亿</h1><span data-d-component="caption">约 614 MB（FP16）</span></div><div data-d-component="grid-item"><span data-d-component="caption">Top-20 Logits</span><h1 data-d-component="title">40,960</h1><span data-d-component="caption">约 82 KB（FP16）</span></div></div><p>结尾说明</p>';document.body.append(root);
+    try{
+      let markup='';const captured=await CFBCharts.snapshot(root,{media:async payload=>{assert(payload.diagram,'Unexpected media request');markup=payload.src;return media();}});
+      assert(captured.snapshots.size===1&&!captured.warnings.length,'Borderless metric group not captured');
+      assert(markup.includes('Full Vocabulary Logits')&&markup.includes('3.07 亿')&&markup.includes('Top-20 Logits')&&markup.includes('40,960')&&markup.includes('614 MB')&&markup.includes('82 KB'),'Metric labels, values or units lost');
+      const result=await CFB.prepare(CFB.cloneAnswer(root,{snapshots:captured.snapshots}),{media}),copy=document.createElement('div');copy.innerHTML=result.html;
+      assert(copy.querySelectorAll('img').length===1&&!copy.querySelector('h1')&&!copy.textContent.includes('40,960'),'Metric values leaked into the document outline');
+      assert(copy.querySelector('h2')?.textContent==='正文标题'&&copy.textContent.includes('结尾说明'),'Surrounding prose was rasterized');
+    }finally{root.remove();}
+  });
+  await check('新版 card 时间分布连同总时长、色条和图例完整捕获',async()=>{
+    const root=document.createElement('div');root.innerHTML='<h2>正文标题</h2><div data-d-component="card" data-d-has-border style="width:600px;border:1px solid #ccc;padding:12px;display:flex;flex-direction:column"><h3>标准 OPD 训练时间分布</h3><h1>5.36 小时</h1><div data-d-component="row" data-d-has-height data-d-clip style="height:38px;display:flex"><div data-d-component="box" style="width:46.5%;background:#c18348">46%</div><div data-d-component="box" style="width:17.2%;background:#6489bd">17%</div><div data-d-component="box" style="width:36.3%;background:#55947c">36%</div></div><p>Student Rollout 生成 46% / Teacher 监督计算 17% / Student 参数训练 36%</p></div><p>结尾说明</p>';document.body.append(root);
+    try{
+      const roots=CFBCharts.diagramRoots(root);assert(roots.length===1&&roots[0]===root.children[1],'Time distribution split into a bare bar and stray headings');
+      const markup=CFBCharts.diagramHTML(roots[0]);assert(markup.includes('5.36 小时')&&markup.includes('Student Rollout')&&markup.includes('Teacher 监督')&&markup.includes('rgb(193, 131, 72)'),'Total, legend or bar colors lost');
+    }finally{root.remove();}
+  });
+  await check('新版滑块 card 保留当前参数、响应式 SVG 和指标，支持以卡片为复制根',async()=>{
+    const vector='data:image/svg+xml;charset=utf-8,'+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="100%" viewBox="0 0 400 100"><ellipse cx="200" cy="50" rx="100" ry="30" fill="green"/></svg>');
+    const root=document.createElement('div');root.setAttribute('data-d-component','card');root.style.cssText='display:flex;flex-direction:column;width:600px;border:1px solid #ccc;padding:10px';root.innerHTML=`<img data-d-component="svg" src="${vector}" style="width:400px;height:100px"><p>旋转角度 51°</p><div data-d-component="slider"><span role="slider" aria-valuenow="51" style="position:relative;left:56.7%;display:block;width:12px;height:12px;background:#ccc"></span></div><p>第二个奇异值 0.8</p><div data-d-component="grid" style="display:grid;grid-template-columns:1fr 1fr"><div data-d-component="grid-item"><span data-d-component="caption">原始奇异值</span><h3 data-d-component="title">(3, 1)</h3></div><div data-d-component="grid-item"><span data-d-component="caption">改变强度后</span><h3 data-d-component="title">(3, 0.8)</h3></div></div>`;document.body.append(root);
+    try{
+      let markup='',imageCalls=0;const result=await CFBCharts.snapshot(root,{media:async payload=>{
+        if(payload.diagram){markup=payload.src;return media();}
+        imageCalls++;assert(payload.src===vector&&payload.width===400&&payload.height===100,'Responsive SVG lost its measured dimensions');return media();
+      }});
+      assert(result.snapshots.size===1&&result.snapshots.has(root)&&!result.warnings.length&&imageCalls===1,'Root card or nested SVG not captured');
+      assert(markup.includes('51°')&&markup.includes('0.8')&&markup.includes('(3, 0.8)')&&markup.includes(png)&&!markup.includes('data:image/svg+xml'),'Current parameters or embedded SVG lost');
+      const clone=CFB.cloneAnswer(root,{snapshots:result.snapshots});assert(clone.tagName==='IMG','A copied root card remained headings and controls');
+    }finally{root.remove();}
+  });
+  await check('卡片截图失败会警告并保留全部原始数值',async()=>{
+    const root=document.createElement('div');root.innerHTML='<div data-d-component="grid" style="display:grid;grid-template-columns:1fr 1fr;width:400px"><div data-d-component="grid-item"><span data-d-component="caption">指标甲</span><h1 data-d-component="title">88%</h1></div><div data-d-component="grid-item"><span data-d-component="caption">指标乙</span><h1 data-d-component="title">66%</h1></div></div>';document.body.append(root);
+    try{
+      const captured=await CFBCharts.snapshot(root,{media:async()=>{throw new Error('测试截图失败');}});
+      assert(!captured.snapshots.size&&captured.warnings.some(w=>w.includes('测试截图失败')),'Failed capture silently accepted');
+      const result=await CFB.prepare(CFB.cloneAnswer(root,{snapshots:captured.snapshots}),{media});assert(result.text.includes('指标甲')&&result.text.includes('88%')&&result.text.includes('指标乙')&&result.text.includes('66%'),'Capture failure dropped original values');
+    }finally{root.remove();}
+  });
+  await check('按钮式单选项保留数字标签和当前选中样式，普通按钮仍移除',async()=>{
+    const root=document.createElement('div');root.setAttribute('data-d-component','card');root.style.cssText='width:400px;border:1px solid #ccc';root.innerHTML='<p>每帧视觉 Token</p><div data-d-component="radio-group" style="display:flex"><button role="radio" aria-checked="false" style="background:#eee;padding:8px">70</button><button role="radio" aria-checked="true" style="background:#3366ee;color:white;padding:8px">256</button><button role="radio" aria-checked="false" style="background:#eee;padding:8px">1024</button></div><p>视觉 Token 消耗 15,360</p><button>复制</button>';document.body.append(root);
+    try{
+      let markup='';const result=await CFBCharts.snapshot(root,{media:async payload=>{markup=payload.src;return media();}}),copy=document.createElement('div');copy.innerHTML=markup;
+      assert(result.snapshots.size===1&&!result.warnings.length,'Segmented radio card not captured');
+      assert(['70','256','1024','15,360'].every(value=>copy.textContent.includes(value))&&!copy.textContent.includes('复制')&&!copy.querySelector('button'),'Option labels lost or live buttons survived');
+      const selected=[...copy.querySelectorAll('span')].find(e=>e.textContent==='256');assert(selected?.style.backgroundColor==='rgb(51, 102, 238)'&&selected.style.color==='rgb(255, 255, 255)','Selected option styling lost');
+    }finally{root.remove();}
+  });
+  await check('普通网格章节和纯文字 card 保持可编辑',async()=>{
+    const root=document.createElement('div');root.innerHTML='<div data-d-component="card" data-d-has-border style="width:600px;border:1px solid #ccc"><div data-d-component="grid" style="display:grid;grid-template-columns:1fr 1fr;width:600px"><div data-d-component="grid-item"><h2 data-d-component="title">第一节</h2><p>普通段落一</p></div><div data-d-component="grid-item"><h2 data-d-component="title">第二节</h2><p>普通段落二</p></div></div></div><div data-d-component="card" data-d-has-border style="width:600px;border:1px solid #ccc"><p>普通提示保持文本</p></div>';document.body.append(root);
+    try{assert(!CFBCharts.diagramRoots(root).length,'Ordinary prose became an image');const result=await CFB.prepare(CFB.cloneAnswer(root),{media});assert(result.html.includes('<h2')&&result.text.includes('普通提示保持文本'),'Native headings or note text lost');}finally{root.remove();}
+  });
+  await check('无 clip 标记的成组比例条按布局保留，数字及文字类目不进入目录',async()=>{
+    for(const labels of [['4','7','8','其他'],['甲','乙','丙','剩余']]){
+      const root=document.createElement('div');root.innerHTML='<h2>正文标题</h2><div data-d-component="card" style="width:600px;border:1px solid #ccc;display:flex;flex-direction:column;padding:12px"><p>两组分布</p>'+labels.map((label,index)=>'<div data-d-component="row" style="display:flex;align-items:center"><h3 data-d-component="title" style="width:36px">'+label+'</h3><div data-d-component="box" style="flex:1;display:flex;flex-direction:column"><div data-d-component="box" style="height:15px;width:'+([90,5,3,2][index])+'%;background:#6489bd"></div><p>'+([90,5,3,2][index])+'%</p><div data-d-component="box" style="height:15px;width:'+([15,70,10,5][index])+'%;background:#d89b4d"></div><p>'+([15,70,10,5][index])+'%</p></div></div>').join('')+'<p>Teacher / Student</p></div><p>独立结尾</p>';document.body.append(root);
+      try{
+        const roots=CFBCharts.diagramRoots(root);assert(roots.length===1&&roots[0]===root.children[1],'Proportional chart group was missed or split');
+        let markup='';const captured=await CFBCharts.snapshot(root,{media:async payload=>{markup=payload.src;return media();}});
+        assert(captured.snapshots.size===1&&!captured.warnings.length&&labels.every(label=>markup.includes(label))&&markup.includes('90%')&&markup.includes('70%')&&markup.includes('Teacher / Student'),'Labels, values or legend lost');
+        const result=await CFB.prepare(CFB.cloneAnswer(root,{snapshots:captured.snapshots}),{media}),copy=document.createElement('div');copy.innerHTML=result.html;
+        assert(copy.querySelectorAll('img').length===1&&!copy.querySelector('h3')&&copy.querySelector('h2')?.textContent==='正文标题'&&copy.textContent.includes('独立结尾'),'Chart labels became outline headings or prose became an image');
+      }finally{root.remove();}
+    }
+  });
+  await check('百分比宽度的普通文字、无色占位和小色点不会单独触发布局截图',async()=>{
+    const root=document.createElement('div');root.innerHTML='<div data-d-component="card" style="width:600px;border:1px solid #ccc;display:flex;flex-direction:column"><div data-d-component="box" style="width:90%;height:15px">普通文字一</div><div data-d-component="box" style="width:70%;height:15px;background:rgba(100,137,189,0)">普通文字二</div><div data-d-component="box" style="width:2%;height:15px;background:#6489bd"></div><div data-d-component="box" style="width:10px;height:10px;background:#d89b4d"></div></div>';document.body.append(root);
+    try{assert(!CFBCharts.diagramRoots(root).length,'Ordinary prose, invisible fill or marker became a chart');}finally{root.remove();}
+  });
   await check('交互 SVG 曲线图截图保留颜色与曲线',async()=>{
     const root=document.createElement('div');root.style.cssText='width:320px;height:180px;position:relative;background:white';
     root.className='recharts-wrapper';root.innerHTML='<svg width="320" height="180" viewBox="0 0 320 180"><path d="M10 160L300 20" fill="none" stroke="#539af8" stroke-width="5"/><path d="M10 160L190 80L300 80" fill="none" stroke="#ef8b57" stroke-width="5"/></svg><span class="sr-only">hidden chart data</span>';
@@ -233,6 +301,35 @@
   await check('卡片内 KaTeX 分式只渲染一次且不依赖源页面定位样式',async()=>{
     const root=document.createElement('div');root.innerHTML='<div data-d-component="grid" style="display:grid;grid-template-columns:1fr 1fr;width:400px;height:100px"><div data-d-component="grid-item"><div data-d-component="box"><span data-math-source="\\frac{3}{5}"><span class="katex"><span class="katex-mathml">不可见 MathML</span><span class="katex-html">重叠分式</span></span></span></div></div><div data-d-component="grid-item"><div data-d-component="box">另一个指标</div></div></div>';document.body.append(root);
     try{let formulaCalls=0;const result=await CFBCharts.snapshot(root,{media:async payload=>{if(payload.formula){formulaCalls++;assert(payload.src==='\\frac{3}{5}','Formula source wrong');return {dataUrl:png,displayWidth:20,displayHeight:35};}assert(payload.diagram,'Wrong media mode');assert(!payload.src.includes('不可见 MathML')&&!payload.src.includes('重叠分式')&&!payload.src.includes('<math'),'Duplicate or unpositioned formula leaked');assert(payload.src.includes(png),'Rendered formula missing');return {dataUrl:png,displayWidth:400,displayHeight:100};}});assert(formulaCalls===1&&result.snapshots.size===1&&!result.warnings.length,'Formula screenshot failed');}finally{root.remove();}
+  });
+  await check('单根满宽分割线和有色文字栏保持可编辑',async()=>{
+    for(const content of ['','<p>有色栏内的普通正文必须可编辑。</p>']){
+      const root=document.createElement('div');root.innerHTML='<div data-d-component="card" style="width:500px;display:flex;flex-direction:column"><div data-d-component="box"><h2>普通章节</h2><p>章节说明</p></div><div data-d-component="box" style="width:100%;height:'+(content?'40':'4')+'px;background:#ccc">'+content+'</div></div>';document.body.append(root);
+      try{assert(!CFBCharts.diagramRoots(root).length,'Divider or prose bar was rasterized');const warnings=[],result=await CFB.prepare(CFB.cloneAnswer(root,{warnings}),{media});assert(!warnings.length&&result.html.includes('<h2'),'Ordinary divider caused a loss warning or demoted a real chapter');}finally{root.remove();}
+    }
+  });
+  await check('满宽零宽分布和全部窄条按组识别，支持渐变与非 div 条形',async()=>{
+    for(const values of [[100,0],[1,2,3]]){
+      const root=document.createElement('div');root.setAttribute('data-d-component','card');root.style.cssText='width:500px;display:flex;flex-direction:column';
+      root.innerHTML=values.map((n,i)=>'<div data-d-component="row"><h3 data-d-component="title">类别'+i+'</h3><div data-d-component="box"><span style="display:block;width:'+n+'%;height:12px;background:linear-gradient(to right,red,blue)"></span><p>'+n+'%</p></div></div>').join('');document.body.append(root);
+      try{assert(CFBCharts.diagramRoots(root)[0]===root,'Grouped bars missed or fragmented');}finally{root.remove();}
+    }
+  });
+  await check('未知组件降级保留控件值并告警，展示数字不进入目录',async()=>{
+    const root=document.createElement('div');root.innerHTML='<h2>真实章节</h2><div data-d-component="future-widget"><h1 data-d-component="title">256</h1><div style="width:80px;height:10px;background:red"></div><span role="slider" aria-label="旋转角度" aria-valuenow="51"></span><button role="radio" aria-checked="true">高清</button><input type="range" aria-label="强度" value="8"></div>';document.body.append(root);
+    try{const warnings=[],copy=CFB.cloneAnswer(root,{warnings}),result=await CFB.prepare(copy,{media}),output=document.createElement('div');output.innerHTML=result.html;
+      assert(warnings.some(w=>w.includes('视觉组件')),'Unknown component silently degraded');assert(!output.querySelector('h1')&&output.querySelector('h2')?.textContent==='真实章节','Display title polluted outline');
+      assert(result.text.includes('256')&&result.text.includes('旋转角度：51')&&result.text.includes('高清，已选')&&result.text.includes('强度：8'),'Current control state lost');assert(!output.querySelector('button,input,[role="slider"]'),'Live controls leaked');
+    }finally{root.remove();}
+  });
+  await check('局部 Chart 占位符不会被另一张图片抑制警告',async()=>{
+    const result=await CFB.prepare('<p>Chart</p><p>其他插图</p><img src="'+png+'">',{media});assert(result.warnings.some(w=>w.includes('占位符')),'Unrelated image hid a missing-chart warning');
+  });
+  await check('SVG 本页引用保留路径、位移并拒绝循环引用',()=>{
+    const root=document.createElement('div');root.innerHTML='<svg width="200" height="90"><defs><path id="use-path-test" d="M0 0H20V20H0Z" fill="red"/></defs><use href="#use-path-test" x="30" y="15"/></svg>';document.body.append(root);
+    try{const copy=CFBCharts.svgWithStyles(root.querySelector('svg'));assert(!copy.querySelector('use')&&copy.querySelector('g[transform*="30 15"] path')?.getAttribute('fill')==='red','Referenced path or offset lost');
+      root.querySelector('defs').innerHTML='<g id="cycle-test"><use href="#cycle-test"/></g>';root.querySelector('svg > use').setAttribute('href','#cycle-test');let error;try{CFBCharts.svgWithStyles(root.querySelector('svg'));}catch(e){error=e;}assert(error?.message.includes('循环'),'SVG cycle was not bounded');
+    }finally{root.remove();}
   });
   globalThis.TEST_RESULTS=results;document.getElementById('results').textContent=JSON.stringify(results,null,2);
 })();

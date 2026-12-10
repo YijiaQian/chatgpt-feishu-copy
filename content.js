@@ -4,7 +4,6 @@
   globalThis.__CFBContent?.abort();
   const controller=new AbortController();globalThis.__CFBContent=controller;
   const defaults={enabled:true,embedImages:true,markdownCode:true};
-  const turnSelector='[data-content-search-turn-key],[data-turn-key],[data-testid^="conversation-turn-"],article';
   let settings={...defaults},busy=false;
   chrome.storage.local.get(defaults).then(value=>settings=value);
   chrome.storage.onChanged.addListener((changes,area)=>{if(area==='local')for(const key of Object.keys(defaults))if(changes[key])settings[key]=changes[key].newValue;});
@@ -16,15 +15,7 @@
     clearTimeout(toast.timer);toast.timer=setTimeout(()=>host.remove(),warning?16000:5500);
   }
   function assistantFor(button){
-    const direct=button.closest('[data-message-author-role="assistant"]');if(direct)return direct;
-    const turn=button.closest(turnSelector);
-    const modern=turn?.querySelectorAll('[data-markdown-text-style="assistant-message"]');
-    if(modern?.length)return modern[modern.length-1];
-    const messages=turn?.querySelectorAll('[data-message-author-role="assistant"]');
-    if(messages?.length)return messages[messages.length-1];
-    if(turn?.matches('[data-turn="assistant"],[data-message-author-role="assistant"]'))return turn;
-    if(turn&&!turn.querySelector('[data-message-author-role="user"],[data-turn="user"],[class*="group/user-message"],.rich-text-user-turn')&&turn.querySelector('.markdown,.prose,[data-message-content],[class*="MarkdownRoot-"],[class*="DilResponseRoot-"],[data-talvt-turn-state]'))return turn;
-    return null;
+    return globalThis.CFBConversation?.answerFor(button)||null;
   }
   function findSource(button){
     const block=button.closest(CFB.codeBlockSelector);
@@ -36,10 +27,7 @@
     const message=assistantFor(button);if(!message)return null;
     const table=button.closest('[class*="tableContainer"],[class*="TableContainer"],[class*="table-container"]')?.querySelector('table');
     if(table)return {element:table};
-    // Keep generated image cards outside .markdown, while removing toolbars in the clone.
-    const turn=button.closest(turnSelector);
-    const containsExternalChart=turn&&!turn.querySelector('.rich-text-user-turn,[data-message-author-role="user"]')&&[...turn.querySelectorAll('svg,canvas,iframe')].some(n=>!message.contains(n)&&!n.closest('button,.katex,[data-cfb-ui]')&&(n.getBoundingClientRect().width>100));
-    return {element:containsExternalChart?turn:message};
+    return {node:message.node,parts:message.parts};
   }
   function isCopy(button){
     if(button.matches('[data-testid="copy-turn-action-button"]'))return true;
@@ -78,14 +66,22 @@
           const captured=globalThis.CFBCharts?await CFBCharts.snapshot(part,{media}):{snapshots:new Map(),warnings:[]};
           chartWarnings.push(...captured.warnings);
           for(const shot of captured.snapshots.values())shot.kind==='diagram'?diagrams++:charts++;
-          clones.push(CFB.cloneAnswer(part,{snapshots:captured.snapshots,userMessage:source.userMessage}));
+          clones.push(CFB.cloneAnswer(part,{snapshots:captured.snapshots,userMessage:source.userMessage,warnings:chartWarnings}));
         }
         if(parts.some(part=>part.querySelector('iframe')))chartWarnings.push('检测到内嵌页面：如果图表在 iframe 内，请先打开图表，再使用图表下载功能插入原图。');
         if(clones.length===1)root=clones[0];
         else{root=document.createElement('div');root.append(...clones);}
       }
+      const attachments=source.node?CFBConversation.attachmentNames(source.node):[];
+      if(attachments.length){
+        const container=document.createElement('div');container.append(root);root=container;
+        for(const label of attachments){
+          const p=document.createElement('p');p.textContent='附件：'+label+'（仅保存名称，原文件未打包）';root.append(p);
+          chartWarnings.push('附件“'+label+'”仅保存名称，原文件未打包。');
+        }
+      }
       const result=await CFB.prepare(root,{media,embedImages});
-      result.warnings.push(...chartWarnings);result.stats.charts=charts;result.stats.diagrams=diagrams;
+      result.warnings=[...new Set([...result.warnings,...chartWarnings])];result.stats.charts=charts;result.stats.diagrams=diagrams;
       if(!result.text&&!result.stats.images&&!result.stats.icons)throw new Error('没有找到可复制的内容。');
       if(source.code!==undefined)result.text=source.code;
       return result;
@@ -129,10 +125,7 @@
     (async()=>{
       try{
         const archive=await CFBConversation.collect({scope,signal:task.signal,onProgress:panel.update,waitForManualTop:true,convert:async message=>{
-          const result=await convertSource({parts:message.parts,userMessage:message.role==='user'},{embedImages:true});
-          const attachments=[...message.node.querySelectorAll('button,[role="button"],a[download]')].filter(e=>/\.(?:pdf|docx?|xlsx?|pptx?|zip|csv|json|txt)\b/i.test(e.textContent)&&!e.querySelector('img'));
-          for(const label of [...new Set(attachments.map(e=>e.textContent.trim()))]){result.html+='<p>附件：'+CFB.esc(label)+'（仅保存名称，原文件未打包）</p>';result.warnings.push('附件“'+label+'”仅保存名称，原文件未打包。');}
-          return result;
+          return convertSource({node:message.node,parts:message.parts,userMessage:message.role==='user'},{embedImages:true});
         }});
         task.signal.throwIfAborted();panel.update({phase:'convert',messages:archive.messages.length});
         if(copying){
